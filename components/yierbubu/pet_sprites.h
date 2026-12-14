@@ -31,6 +31,8 @@ enum SeqId {
     SEQ_COUNT,
 };
 
+// The shared switch sequence runs in reverse for Bubu -> Yier.
+uint32_t sprite_switch_index(uint32_t elapsed, uint32_t duration, uint32_t count, bool reverse);
 bool sprites_mount();
 bool sprite_fast_blit(uint16_t *buf, int character, int frame);
 bool sprite_fast_head(int character, int frame, float *x, float *y, float *rx, float *ry);

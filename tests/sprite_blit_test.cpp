@@ -23,6 +23,11 @@ esp_err_t esp_partition_mmap(const esp_partition_t *, size_t offset, size_t size
 const KeyPlacement *keyForCode(const char *, KeyboardLayout) { return nullptr; }
 
 int main() {
+    assert(sprite_switch_index(0, 4720, 12, false) == 0);
+    assert(sprite_switch_index(4719, 4720, 12, false) == 11);
+    assert(sprite_switch_index(0, 4720, 12, true) == 11);
+    assert(sprite_switch_index(4719, 4720, 12, true) == 0);
+    assert(sprite_switch_index(5000, 4720, 12, true) == 0);
     assert(sprites_mount());
     std::vector<uint16_t> pixels(240 * 240, 0);
     SpriteFrame frame{0, 2, 2, 0, 0, 1, 0};

@@ -205,8 +205,8 @@ private:
             if (seq && seq->count) {
                 const uint32_t elapsed = now - (is_exit ? logic_.exitStartedAt : logic_.switchStartedAt);
                 const uint32_t duration = is_exit ? 2700 : 4720;
-                uint32_t index = elapsed * seq->count / duration;
-                if (index >= seq->count) index = seq->count - 1;
+                uint32_t index = sprite_switch_index(elapsed, duration, seq->count,
+                                                     !is_exit && logic_.character == BUBU);
                 const int fast_frame = FAST_SEQUENCE_BASE + (is_exit ? SEQ_EXIT : SEQ_SWITCH) * FAST_SEQUENCE_SLOTS + index;
                 if (render_fast(character, fast_frame)) return;
                 fast_last_character_ = fast_last_frame_ = -1;
