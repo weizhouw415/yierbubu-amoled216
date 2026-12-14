@@ -1,0 +1,9 @@
+/build/
+/managed_components/
+/sdkconfig
+/sdkconfig.old
+/dependencies.lock
+/assets/assets.bin
+/assets/fast_frames.bin
+/assets/waveshare-factory-recovery.bin
+__pycache__/
