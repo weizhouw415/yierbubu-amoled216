@@ -17,6 +17,12 @@ static const uint8_t *assets_ptr = nullptr;
 static const FastFramesHeader *fast_header = nullptr;
 static esp_partition_mmap_handle_t mmap_handle;
 
+uint32_t sprite_switch_index(uint32_t elapsed, uint32_t duration, uint32_t count, bool reverse) {
+    if (!count || !duration) return 0;
+    uint32_t index = elapsed >= duration ? count - 1 : (uint64_t)elapsed * count / duration;
+    return reverse ? count - 1 - index : index;
+}
+
 bool sprites_mount() {
     if (assets_ptr) return true;
     const esp_partition_t *part = esp_partition_find_first(
