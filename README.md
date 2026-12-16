@@ -33,13 +33,19 @@ python3 mac/pet_bridge.py --tap
 `2.0.1`，副本位于 `components/waveshare__esp32_s3_touch_amoled_2_16`。该副本将屏幕的
 两块刷新缓冲改为每块 20 行的内部 RAM，避免蓝牙启动后因临时 DMA 缓冲分配失败而卡屏。
 87 个键位、鼠标的九个位置、揉头以及本地已有的空闲和切换动画在 Mac 上预先渲染为
-240×240 的压缩帧，板端解压播放并放大到屏幕尺寸，以减少 ESP32-S3 的实时绘图负担。
-空闲动画使用现有素材的采样帧，动作细节少于电脑上的原项目。
-例如先解压微雪源码，然后：
+480×480 的压缩帧，板端解压后以原生分辨率显示。切换和空闲动画采用本地捕获的更多帧；
+受原始捕获帧率和屏幕刷新速度限制，仍可能低于电脑端。
+克隆仓库后还需要本机自备的 `assets/assets.bin` 和原始捕获帧目录。它们不在 GitHub 仓库中，单独克隆本仓库不能生成完整资源。请仅使用自己有权使用的素材。
+
+例如先解压微雪源码并准备上述素材，然后：
 
 ```sh
 export WAVESHARE_BROOKESIA_EXAMPLE=/path/to/ESP32-S3-Touch-AMOLED-2.16/examples/esp-idf/03_esp-brookesia
 . /path/to/esp-idf/export.sh
+export YIERBUBU_CAPTURE_DIR=/path/to/board_apps/assets/idle
+export YIER_SOURCE_ASSETS="$YIERBUBU_CAPTURE_DIR"
+python3 -m pip install Pillow NumPy
+python3 tools/build_aod_portraits.py
 sh tools/build-fast-frames.sh
 idf.py build
 sh tests/run-host.sh
@@ -48,18 +54,26 @@ sh tests/run-host.sh
 生成的固件使用 `partitions.csv`；动画资源文件 `assets/assets.bin` 在本机单独保存，
 不会随 Git 提交。它的大小和帧偏移由 `tests/assets_check.cpp` 校验。编译产物为
 `build/bootloader/bootloader.bin`、`build/partition_table/partition-table.bin` 和
-`build/yierbubu_brookesia.bin`；原动画资源写到 `0x410000`，本机生成的
-`assets/fast_frames.bin` 写到 `0xd54000`，不会覆盖原资源。它由本地角色素材生成，也不随
-Git 提交。只更新现有桌面固件时，可用：
+`build/yierbubu_brookesia.bin`。本机生成的高清动画资源 `assets/fast_frames_hd.bin`
+写入资源分区 `0x410000`，覆盖板上的旧资源，但不修改电脑上的 `assets/assets.bin` 和旧版
+`assets/fast_frames.bin`。高清资源从本地素材生成，不随 Git 提交；生成工具需要 Python 的
+Pillow 和 NumPy。只更新现有桌面固件时，可用：
 
 ```sh
 python3 -m esptool --chip esp32s3 --port /dev/cu.usbmodem1101 \
   --baud 921600 write_flash --flash_mode dio --flash_freq 80m --flash_size 16MB \
-  0x10000 build/yierbubu_brookesia.bin 0xd54000 assets/fast_frames.bin
+  0x10000 build/yierbubu_brookesia.bin 0x410000 assets/fast_frames_hd.bin
 ```
 
-首次从其他固件安装需要同时写入
-匹配的 bootloader、分区表、应用和资源，并初始化新的 NVS 分区；不要混用其他版本的分区表。
+首次从其他固件安装时，需要写入匹配的 bootloader、分区表、应用和资源。`idf.py -p /dev/cu.usbmodem1101 flash` 写入当前工程的 bootloader、分区表和应用，然后用以下命令写入资源分区：
+
+```sh
+python3 -m esptool --chip esp32s3 --port /dev/cu.usbmodem1101 \
+  --baud 921600 write_flash --flash_mode dio --flash_freq 80m --flash_size 16MB \
+  0x410000 assets/fast_frames_hd.bin
+```
+
+端口名按实际设备修改。更换分区表会改变板上已有数据的解释方式，旧 NVS 可能不兼容；保留需要的数据并在必要时单独处理 NVS，不要混用不同版本的分区表。
 
 ## 恢复微雪出厂固件
 
@@ -82,3 +96,7 @@ python3 -m esptool --chip esp32s3 --port /dev/cu.usbmodem1101 \
 - [微雪 2.16 板卡示例](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-2.16)，
   Brookesia 核心与示例来自对应仓库。
 - 一二布布角色素材归原权利人所有，本地素材仅供个人使用，不应作为 MIT 代码再分发。
+
+待机时钟：键盘、鼠标和屏幕触摸连续 20 分钟没有活动后，屏幕转为低亮度黑底时钟；再次操作会唤醒。Mac 桥接程序会定期同步本地时间，更新固件后需要重启桥接服务才能启用时间同步。首次构建或原始角色素材更新后，请先运行 `python3 tools/build_aod_portraits.py` 生成本地头像；默认从同级 `board-projects/board_apps/assets/idle` 读取原始素材，也可通过 `YIER_SOURCE_ASSETS` 指定目录。生成的头像文件不加入版本库。
+
+自动旋转依赖板载 QMI8658。首次打开应用时，将设备按原来画面正向的方向竖直放稳数秒，作为保存的基准；平放或晃动时保持原方向。最近一次方向映射修正已编译并写入，但四个方向、触摸与待机画面的完整实机验证仍待完成。

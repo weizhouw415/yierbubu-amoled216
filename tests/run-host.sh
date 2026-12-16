@@ -20,3 +20,13 @@ if [ -f "$project_dir/assets/fast_frames.bin" ]; then
   python3 "$project_dir/tests/check_fast_frames.py" \
     "$project_dir/assets/assets.bin" "$project_dir/assets/fast_frames.bin"
 fi
+
+if [ -f "$project_dir/assets/fast_frames_hd.bin" ]; then
+  c++ -std=c++17 -O2 -I"$project_dir/tests/stubs" -I"$component_dir" \
+    "$project_dir/tests/fast_pack_test.cpp" "$component_dir/pet_sprites.cpp" -lz \
+    -o "$build_dir/fast_pack_test"
+  "$build_dir/fast_pack_test" "$project_dir/assets/fast_frames_hd.bin"
+fi
+
+c++ -std=c++17 -O2 -Wall -Wextra -I"$component_dir" "$project_dir/tests/screen_idle_test.cpp" -o "$build_dir/screen_idle_test"
+"$build_dir/screen_idle_test"

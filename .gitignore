@@ -7,3 +7,7 @@
 /assets/fast_frames.bin
 /assets/waveshare-factory-recovery.bin
 __pycache__/
+
+/assets/fast_frames_hd.bin
+
+/components/yierbubu/aod_portraits.h

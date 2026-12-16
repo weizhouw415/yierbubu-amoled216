@@ -14,6 +14,7 @@ Usage:  python3 pet_bridge.py [--tap] [--name YierBubu] [-v]
 """
 import argparse
 import asyncio
+import datetime
 import logging
 import sys
 
@@ -119,6 +120,17 @@ class Bridge:
             if dx or dy:
                 await self.queue.put(f"M{dx},{dy}\n")
 
+    @staticmethod
+    def clock_message():
+        now = datetime.datetime.now().astimezone()
+        offset = now.utcoffset()
+        return f"T{int(now.timestamp())},{int(offset.total_seconds()) if offset else 0}\n"
+
+    async def poll_clock(self):
+        while True:
+            await self.queue.put(self.clock_message())
+            await asyncio.sleep(30)
+
     async def poll_idle(self):
         while True:
             idle = CGEventSourceSecondsSinceLastEventType(
@@ -132,6 +144,7 @@ class Bridge:
             CGEventTapCreate, kCGSessionEventTap, kCGHeadInsertEventTap,
             kCGEventTapOptionListenOnly, CGEventMaskBit, CGEventGetIntegerValueField,
             CGEventGetFlags, kCGEventFlagsChanged,
+            kCGEventTapDisabledByTimeout, kCGEventTapDisabledByUserInput, CGEventTapIsEnabled,
             kCGEventLeftMouseDragged, kCGEventRightMouseDragged, kCGEventOtherMouseDragged,
             kCGEventFlagMaskShift, kCGEventFlagMaskControl, kCGEventFlagMaskAlternate,
             kCGEventFlagMaskCommand, kCGEventFlagMaskAlphaShift,
@@ -156,6 +169,10 @@ class Bridge:
         modifiers_down = set()
 
         def cb(proxy, etype, event, refcon):
+            if etype in (kCGEventTapDisabledByTimeout, kCGEventTapDisabledByUserInput):
+                CGEventTapEnable(tap, True)
+                log.warning("input event tap was disabled; re-enabled")
+                return event
             if etype in (kCGEventKeyDown, kCGEventKeyUp):
                 code = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode)
                 if code not in KEYCODES:
@@ -212,6 +229,8 @@ class Bridge:
             CFRunLoopAddSource(CFRunLoopGetCurrent(), src, kCFRunLoopCommonModes)
             while True:
                 CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.5, False)
+                if not CGEventTapIsEnabled(tap):
+                    CGEventTapEnable(tap, True)
 
         threading.Thread(target=run, daemon=True).start()
         log.info("event tap active (per-key keycaps)")
@@ -232,6 +251,7 @@ class Bridge:
             # Do not forward input until the device's encrypted-write check passes.
             await client.write_gatt_char(NUS_RX, b"P\n", response=True)
             self.client = client
+            await self.queue.put(self.clock_message())
             log.info("connected over encrypted BLE -- pet should wake up")
             while client.is_connected:
                 await asyncio.sleep(0.5)
@@ -245,6 +265,7 @@ class Bridge:
         if not self.tap:
             asyncio.create_task(self.poll_keys())
         asyncio.create_task(self.poll_idle())
+        asyncio.create_task(self.poll_clock())
         asyncio.create_task(self.poll_mouse())
         if self.tap:
             self.start_tap()

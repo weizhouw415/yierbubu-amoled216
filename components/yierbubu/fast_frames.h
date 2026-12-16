@@ -2,9 +2,9 @@
 #include <stdint.h>
 
 // The packed frame store begins after the original sprite blob.
-static constexpr uint32_t FAST_FRAMES_OFFSET = 0x944000;
-static constexpr uint32_t FAST_FRAME_WIDTH = 240;
-static constexpr uint32_t FAST_FRAME_HEIGHT = 240;
+static constexpr uint32_t FAST_FRAMES_OFFSET = 0;
+static constexpr uint32_t FAST_FRAME_WIDTH = 480;
+static constexpr uint32_t FAST_FRAME_HEIGHT = 480;
 static constexpr uint32_t FAST_FRAME_BYTES = FAST_FRAME_WIDTH * FAST_FRAME_HEIGHT * 2;
 
 // Canonical codes in the default 87-key layout. The generator and firmware use
@@ -28,18 +28,20 @@ static constexpr uint32_t FAST_RUB_BASE = FAST_MOUSE_BASE + FAST_MOUSE_COUNT;
 static constexpr uint32_t FAST_RUB_COUNT = 3;
 static constexpr uint32_t FAST_SEQUENCE_BASE = FAST_RUB_BASE + FAST_RUB_COUNT;
 static constexpr uint32_t FAST_SEQUENCE_COUNT = 14; // exit, switch and idle sequences
-static constexpr uint32_t FAST_SEQUENCE_SLOTS = 12;
+static constexpr uint32_t FAST_SEQUENCE_SLOTS = 64;
 static constexpr uint32_t FAST_FRAMES_PER_CHARACTER =
     FAST_SEQUENCE_BASE + FAST_SEQUENCE_COUNT * FAST_SEQUENCE_SLOTS;
 
 struct FastHeadBounds { float center_x, center_y, radius_x, radius_y; };
 struct FastFrameIndex { uint32_t offset, size; FastHeadBounds head; };
+struct FastSequenceMeta { uint32_t count, hold_ms; uint32_t timestamps[FAST_SEQUENCE_SLOTS]; };
 struct FastFramesHeader {
     char magic[8];
     uint32_t width, height, characters, frames_per_character, frame_bytes, total_bytes;
     uint8_t reserved[32];
     FastFrameIndex frames[2 * FAST_FRAMES_PER_CHARACTER];
+    FastSequenceMeta sequences[2 * FAST_SEQUENCE_COUNT];
 };
 static_assert(sizeof(FastFrameIndex) == 24, "Fast frame index layout changed");
-static_assert(sizeof(FastFramesHeader) == 64 + 2 * FAST_FRAMES_PER_CHARACTER * 24,
+static_assert(sizeof(FastFramesHeader) == 64 + 2 * FAST_FRAMES_PER_CHARACTER * 24 + 2 * FAST_SEQUENCE_COUNT * sizeof(FastSequenceMeta),
               "Fast frame header layout changed");

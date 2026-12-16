@@ -4,6 +4,7 @@
 #include <esp_partition.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "esp_log.h"
 #include "fast_frames.h"
 #ifdef ESP_PLATFORM
@@ -11,7 +12,7 @@
 #else
 #include <zlib.h>
 #endif
-static_assert(FAST_FRAMES_OFFSET == ((ASSETS_BIN_SIZE + 4095) & ~4095), "Fast frame offset does not match sprite asset");
+
 
 static const uint8_t *assets_ptr = nullptr;
 static const FastFramesHeader *fast_header = nullptr;
@@ -40,7 +41,7 @@ bool sprites_mount() {
     ESP_LOGI("YierBubu", "mapped %u bytes of sprite storage", (unsigned)part->size);
     if (part->size >= FAST_FRAMES_OFFSET + sizeof(FastFramesHeader)) {
         const auto *header = reinterpret_cast<const FastFramesHeader *>(assets_ptr + FAST_FRAMES_OFFSET);
-        if (memcmp(header->magic, "YIERFRM2", 8) == 0 && header->width == FAST_FRAME_WIDTH &&
+        if (memcmp(header->magic, "YIERFRM3", 8) == 0 && header->width == FAST_FRAME_WIDTH &&
             header->height == FAST_FRAME_HEIGHT && header->characters == 2 &&
             header->frames_per_character == FAST_FRAMES_PER_CHARACTER && header->frame_bytes == FAST_FRAME_BYTES &&
             header->total_bytes >= sizeof(FastFramesHeader) && header->total_bytes <= part->size - FAST_FRAMES_OFFSET) {
@@ -53,22 +54,55 @@ bool sprites_mount() {
     return true;
 }
 
-bool sprite_fast_blit(uint16_t *buf, int character, int frame) {
-    if (!fast_header || !buf || character < 0 || character > 1 ||
-        frame < 0 || frame >= (int)FAST_FRAMES_PER_CHARACTER) return false;
-    const size_t index = (size_t)character * FAST_FRAMES_PER_CHARACTER + frame;
-    const FastFrameIndex &entry = fast_header->frames[index];
-    if (!entry.size || entry.offset < sizeof(FastFramesHeader) ||
-        entry.offset > fast_header->total_bytes || entry.size > fast_header->total_bytes - entry.offset) return false;
-    const uint8_t *compressed = reinterpret_cast<const uint8_t *>(fast_header) + entry.offset;
+static uint16_t *base_pixels = nullptr;
+static int base_character = -1, base_slot = -1;
+static bool decode_fast(uint16_t *buf, const FastFrameIndex &entry) {
+    const uint32_t size = entry.size & 0x7fffffffu;
+    if (!size || entry.offset < sizeof(FastFramesHeader) || entry.offset > fast_header->total_bytes ||
+        size > fast_header->total_bytes - entry.offset) return false;
+    const uint8_t *src = reinterpret_cast<const uint8_t *>(fast_header) + entry.offset;
 #ifdef ESP_PLATFORM
-    return tinfl_decompress_mem_to_mem(buf, FAST_FRAME_BYTES, compressed, entry.size,
-                                       TINFL_FLAG_PARSE_ZLIB_HEADER) == FAST_FRAME_BYTES;
+    return tinfl_decompress_mem_to_mem(buf, FAST_FRAME_BYTES, src, size, TINFL_FLAG_PARSE_ZLIB_HEADER) == FAST_FRAME_BYTES;
 #else
     uLongf decoded = FAST_FRAME_BYTES;
-    return uncompress(reinterpret_cast<Bytef *>(buf), &decoded, compressed, entry.size) == Z_OK &&
-           decoded == FAST_FRAME_BYTES;
+    return uncompress(reinterpret_cast<Bytef *>(buf), &decoded, src, size) == Z_OK && decoded == FAST_FRAME_BYTES;
 #endif
+}
+bool sprite_fast_blit(uint16_t *buf, int character, int frame) {
+    if (!fast_header || !buf || character < 0 || character > 1 || frame < 0 || frame >= (int)FAST_FRAMES_PER_CHARACTER) return false;
+    const FastFrameIndex &entry = fast_header->frames[character * FAST_FRAMES_PER_CHARACTER + frame];
+    if (!(entry.size & 0x80000000u)) return decode_fast(buf, entry);
+    if (frame < (int)FAST_SEQUENCE_BASE) return false;
+    const int seq = (frame - FAST_SEQUENCE_BASE) / FAST_SEQUENCE_SLOTS;
+    const int slot = seq <= SEQ_SWITCH ? 63 : (seq == SEQ_FISHING ? 62 : 61);
+    if (!base_pixels) base_pixels = static_cast<uint16_t *>(malloc(FAST_FRAME_BYTES));
+    if (!base_pixels) return false;
+    if (character != base_character || slot != base_slot) {
+        const FastFrameIndex &base = fast_header->frames[character * FAST_FRAMES_PER_CHARACTER + FAST_SEQUENCE_BASE + slot];
+        if (!decode_fast(base_pixels, base)) return false;
+        base_character = character; base_slot = slot;
+    }
+    if (!decode_fast(buf, entry)) return false;
+    uint32_t *dest = reinterpret_cast<uint32_t *>(buf);
+    const uint32_t *base = reinterpret_cast<const uint32_t *>(base_pixels);
+    for (uint32_t i = 0; i < FAST_FRAME_BYTES / 4; ++i) dest[i] ^= base[i];
+    return true;
+}
+uint32_t sprite_fast_sequence_count(int character, SeqId seq) {
+    if (!fast_header || character < 0 || character > 1 || seq < 0 || seq >= (int)FAST_SEQUENCE_COUNT) return 0;
+    uint32_t n = fast_header->sequences[character * FAST_SEQUENCE_COUNT + seq].count;
+    return n <= FAST_SEQUENCE_SLOTS ? n : 0;
+}
+uint32_t sprite_fast_sequence_hold(int character, SeqId seq) {
+    return sprite_fast_sequence_count(character, seq) ? fast_header->sequences[character * FAST_SEQUENCE_COUNT + seq].hold_ms : 0;
+}
+uint32_t sprite_fast_sequence_index(int character, SeqId seq, uint32_t time_ms) {
+    uint32_t n = sprite_fast_sequence_count(character, seq);
+    if (!n) return 0;
+    const auto &m = fast_header->sequences[character * FAST_SEQUENCE_COUNT + seq];
+    uint32_t i = 0;
+    while (i + 1 < n && m.timestamps[i + 1] <= time_ms) ++i;
+    return i;
 }
 
 bool sprite_fast_head(int character, int frame, float *x, float *y, float *rx, float *ry) {
@@ -105,7 +139,7 @@ uint8_t sprite_frame_for(const SpriteSeq &s, uint32_t elapsed, bool exiting) {
 }
 
 void sprite_blit(uint16_t *buf, const SpriteFrame &f, float alpha, int size) {
-    if (!assets_ptr) return;
+    if (!assets_ptr || fast_header) return;
     if (size != 240 && size != 480) return;
     const uint8_t *src = assets_ptr + f.offset;
     const int scale = size / 240;

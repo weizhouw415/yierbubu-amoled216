@@ -35,6 +35,9 @@ enum SeqId {
 uint32_t sprite_switch_index(uint32_t elapsed, uint32_t duration, uint32_t count, bool reverse);
 bool sprites_mount();
 bool sprite_fast_blit(uint16_t *buf, int character, int frame);
+uint32_t sprite_fast_sequence_count(int character, SeqId seq);
+uint32_t sprite_fast_sequence_hold(int character, SeqId seq);
+uint32_t sprite_fast_sequence_index(int character, SeqId seq, uint32_t time_ms);
 bool sprite_fast_head(int character, int frame, float *x, float *y, float *rx, float *ry);
 int sprite_fast_key_frame(const char *code);
 const SpriteSeq *sprite_seq(int character, SeqId id);   // nullptr if absent

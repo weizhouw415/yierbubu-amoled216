@@ -5,6 +5,10 @@
  */
 
 #include "bsp/esp-bsp.h"
+#include "src/display/lv_display_private.h"
+#include "src/draw/sw/lv_draw_sw_utils.h"
+#include "esp_heap_caps.h"
+#include "power_status.h"
 #include "esp_brookesia.hpp"
 #include "boost/thread.hpp"
 #ifdef ESP_UTILS_LOG_TAG
@@ -18,6 +22,27 @@ using namespace esp_brookesia::gui;
 using namespace esp_brookesia::systems::phone;
 
 constexpr bool EXAMPLE_SHOW_MEM_INFO = false;
+
+static lv_display_flush_cb_t original_flush = nullptr;
+static uint8_t *rotation_buffer = nullptr;
+static void rotate_flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
+{
+    auto rotation = lv_display_get_rotation(display);
+    if (rotation == LV_DISPLAY_ROTATION_0) { original_flush(display, area, pixels); return; }
+    lv_area_t rotated = *area;
+    lv_display_rotate_area(display, &rotated);
+    auto format = lv_display_get_color_format(display);
+    int width = lv_area_get_width(area), height = lv_area_get_height(area);
+    auto source_stride = lv_display_get_buf_active(display)->header.stride;
+    auto dest_stride = lv_draw_buf_width_to_stride(lv_area_get_width(&rotated), format);
+    lv_draw_sw_rotate(pixels, rotation_buffer, width, height, source_stride, dest_stride, rotation, format);
+    auto active = lv_display_get_buf_active(display);
+    auto previous_stride = active->header.stride;
+    active->header.stride = dest_stride;
+    original_flush(display, &rotated, rotation_buffer);
+    active->header.stride = previous_stride;
+}
+
 
 extern "C" void app_main(void)
 {
@@ -34,6 +59,15 @@ extern "C" void app_main(void)
     display_config.touch_flags.mirror_y = 1;
     ESP_UTILS_CHECK_NULL_EXIT(bsp_display_start_with_config(&display_config), "Start display failed");
     ESP_UTILS_CHECK_ERROR_EXIT(bsp_display_backlight_on(), "Turn on display backlight failed");
+
+    PowerStatus::sample().log();
+
+    lv_display_t *display = lv_display_get_default();
+    size_t rotation_bytes = lv_display_get_draw_buf_size(display) + 4096;
+    rotation_buffer = static_cast<uint8_t *>(heap_caps_malloc(rotation_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+    ESP_UTILS_CHECK_NULL_EXIT(rotation_buffer, "Cannot allocate display rotation buffer");
+    original_flush = display->flush_cb;
+    lv_display_set_flush_cb(display, rotate_flush);
 
     /* Configure GUI lock */
     LvLock::registerCallbacks([](int timeout_ms) {

@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+#include <algorithm>
 #include <memory>
 #include <vector>
 #include <zlib.h>
@@ -30,19 +31,46 @@ esp_err_t esp_partition_mmap(const esp_partition_t *, size_t offset, size_t size
     return ESP_OK;
 }
 
+// Original chair art is placed at 60% size in the source scene. The sprite
+// blob contains the unscaled art, so apply that placement scale here.
+static void draw_chair(std::vector<uint16_t> &pixels, const SpriteFrame &f) {
+    const uint8_t *src = asset_data.data() + f.offset;
+    const uint8_t *alpha = src + f.w * f.h * 2;
+    const int x0 = static_cast<int>(f.sx * .8f) + 30;
+    const int y0 = 40 + static_cast<int>(f.sy * .8f);
+    const float factor = 1.2f; // 0.6 chair scale * 2 from 240px sprite to 480px scene
+    const int width = static_cast<int>(f.w * factor + .5f);
+    const int height = static_cast<int>(f.h * factor + .5f);
+    for (int y = 0; y < height; ++y) {
+        int yy = y0 + y; if (yy < 0 || yy >= 480) continue;
+        int sy = std::min<int>(f.h - 1, static_cast<int>(y / factor));
+        for (int x = 0; x < width; ++x) {
+            int xx = x0 + x; if (xx < 0 || xx >= 480) continue;
+            int sx = std::min<int>(f.w - 1, static_cast<int>(x / factor));
+            int i = sy * f.w + sx; unsigned a = alpha[i]; if (!a) continue;
+            uint16_t v = src[i*2] | (uint16_t(src[i*2+1]) << 8), &d = pixels[yy*480+xx];
+            if (a == 255) { d = v; continue; }
+            int r = (((v>>11)&31)*a + ((d>>11)&31)*(255-a)) / 255;
+            int g = (((v>>5)&63)*a + ((d>>5)&63)*(255-a)) / 255;
+            int b = ((v&31)*a + (d&31)*(255-a)) / 255;
+            d = (r<<11)|(g<<5)|b;
+        }
+    }
+}
+
 static void scene_background(Canvas2D &c, std::vector<uint16_t> &pixels, int character, bool idle) {
     c.beginFrame();
     c.clear(C2DColor::hex("#f2f2f0"));
     const SpriteSeq *chair = sprite_seq(character, character == 0 ? SEQ_CHAIR_PINK : SEQ_CHAIR_GRAY);
-    if (chair && chair->count) sprite_blit(pixels.data(), chair->frames[idle ? 0 : (chair->count > 1 ? 1 : 0)], 1.0f, 240);
+    if (chair && chair->count) draw_chair(pixels, chair->frames[chair->count > 1 ? 1 : 0]);
 }
 
 static FastHeadBounds draw_scene(Canvas2D &c, std::vector<uint16_t> &pixels, PetLogic &logic) {
     const int character = logic.character == YIER ? 0 : 1;
     scene_background(c, pixels, character, false);
     c.save();
-    c.translate(0, 20);
-    c.scale(0.4f, 0.4f);
+    c.translate(0, 40);
+    c.scale(0.8f, 0.8f);
     Workstation ws;
     ws.pressDepths = logic.depths;
     ws.mouse = logic.mouse;
@@ -67,15 +95,15 @@ static void draw_sequence(Canvas2D &c, std::vector<uint16_t> &pixels, int charac
     if (id == SEQ_EXIT || id == SEQ_SWITCH) {
         c.beginFrame();
         c.clear(C2DColor::hex("#f2f2f0"));
-        sprite_blit(pixels.data(), frame, 1.0f, 240);
+        sprite_blit(pixels.data(), frame, 1.0f, 480);
         return;
     }
     scene_background(c, pixels, character, true);
-    sprite_blit(pixels.data(), frame, 1.0f, 240);
+    sprite_blit(pixels.data(), frame, 1.0f, 480);
     if (id != SEQ_FISHING) {
         c.save();
-        c.translate(0, 20);
-        c.scale(0.4f, 0.4f);
+        c.translate(0, 40);
+        c.scale(0.8f, 0.8f);
         Workstation ws;
         ws.mouse = mouseHomeFor();
         drawWorkstation(c, ws, character ? BUBU : YIER);
@@ -98,7 +126,7 @@ int main(int argc, char **argv) {
     FILE *output = std::fopen(argv[2], "wb");
     if (!output) return 7;
     auto header = std::make_unique<FastFramesHeader>();
-    std::memcpy(header->magic, "YIERFRM2", 8);
+    std::memcpy(header->magic, "YIERFRM3", 8);
     header->width = FAST_FRAME_WIDTH;
     header->height = FAST_FRAME_HEIGHT;
     header->characters = 2;
@@ -114,7 +142,7 @@ int main(int argc, char **argv) {
         if (compress2(packed.data(), &packed_size, reinterpret_cast<const Bytef *>(pixels.data()),
                       FAST_FRAME_BYTES, 9) != Z_OK) return false;
         long offset = std::ftell(output);
-        if (offset < 0 || static_cast<uint64_t>(offset) + packed_size > 0xbf0000 - FAST_FRAMES_OFFSET) return false;
+        if (offset < 0 || static_cast<uint64_t>(offset) + packed_size > 0xbf0000) return false;
         FastFrameIndex &entry = header->frames[character * FAST_FRAMES_PER_CHARACTER + frame];
         entry.offset = static_cast<uint32_t>(offset);
         entry.size = static_cast<uint32_t>(packed_size);
