@@ -25,6 +25,8 @@ static _Atomic uint16_t connection = BLE_HS_CONN_HANDLE_NONE;
 static uint8_t own_addr_type;
 static bool started;
 static bool start_attempted;
+static bool synced;
+static struct ble_npl_callout adv_watchdog;
 static char incoming[LINE_SIZE];
 static size_t incoming_len;
 static bool discard_line;
@@ -82,18 +84,54 @@ static const struct ble_gatt_svc_def services[] = {
 };
 
 static void advertise(void);
+
+static void schedule_adv_watchdog(void)
+{
+    ble_npl_time_t ticks = 0;
+    if (ble_npl_time_ms_to_ticks(3000, &ticks) == BLE_NPL_OK) {
+        ble_npl_callout_reset(&adv_watchdog, ticks);
+    }
+}
+
+static void adv_watchdog_cb(struct ble_npl_event *ev)
+{
+    (void)ev;
+    if (synced && connection == BLE_HS_CONN_HANDLE_NONE && !ble_gap_adv_active()) {
+        ESP_LOGW("YierBLE", "Advertising inactive while disconnected; restarting");
+        advertise();
+    }
+    schedule_adv_watchdog();
+}
+
 static int on_gap_event(struct ble_gap_event *event, void *arg)
 {
     (void)arg;
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
-        if (event->connect.status == 0) connection = event->connect.conn_handle;
-        else advertise();
+        if (event->connect.status == 0) {
+            connection = event->connect.conn_handle;
+            incoming_len = 0;
+            discard_line = false;
+            struct ble_gap_upd_params upd = {
+                .itvl_min = 12,             // 15 ms
+                .itvl_max = 24,             // 30 ms
+                .latency = 4,
+                .supervision_timeout = 400, // 4.0 s
+            };
+            ble_gap_update_params(event->connect.conn_handle, &upd);
+            ESP_LOGI("YierBLE", "Connected handle=%u", (unsigned)event->connect.conn_handle);
+        } else {
+            advertise();
+        }
         break;
     case BLE_GAP_EVENT_DISCONNECT:
-        connection = BLE_HS_CONN_HANDLE_NONE;
-        incoming_len = 0;
-        discard_line = false;
+        ESP_LOGI("YierBLE", "Disconnected handle=%u reason=%d",
+                 (unsigned)event->disconnect.conn.conn_handle, event->disconnect.reason);
+        if (connection == event->disconnect.conn.conn_handle) {
+            connection = BLE_HS_CONN_HANDLE_NONE;
+            incoming_len = 0;
+            discard_line = false;
+        }
         advertise();
         break;
     case BLE_GAP_EVENT_ADV_COMPLETE:
@@ -102,6 +140,14 @@ static int on_gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_ENC_CHANGE:
         ESP_LOGI("YierBLE", "Encryption status: %d", event->enc_change.status);
         break;
+    case BLE_GAP_EVENT_REPEAT_PAIRING: {
+        struct ble_gap_conn_desc desc;
+        if (ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc) == 0) {
+            ble_store_util_delete_peer(&desc.peer_id_addr);
+        }
+        ESP_LOGI("YierBLE", "Repeat pairing requested; replaced old bond");
+        return BLE_GAP_REPEAT_PAIRING_RETRY;
+    }
     default: break;
     }
     return 0;
@@ -109,18 +155,44 @@ static int on_gap_event(struct ble_gap_event *event, void *arg)
 
 static void advertise(void)
 {
+    if (!synced || connection != BLE_HS_CONN_HANDLE_NONE || ble_gap_adv_active()) return;
     struct ble_hs_adv_fields fields = {0};
     const char *name = ble_svc_gap_device_name();
     fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
     fields.name = (const uint8_t *)name;
     fields.name_len = strlen(name);
     fields.name_is_complete = 1;
-    if (ble_gap_adv_set_fields(&fields) != 0) return;
+    int rc = ble_gap_adv_set_fields(&fields);
+    if (rc != 0) {
+        ESP_LOGW("YierBLE", "adv_set_fields failed: %d", rc);
+        return;
+    }
+    struct ble_hs_adv_fields rsp = {0};
+    rsp.uuids128 = &service_uuid;
+    rsp.num_uuids128 = 1;
+    rsp.uuids128_is_complete = 1;
+    rc = ble_gap_adv_rsp_set_fields(&rsp);
+    if (rc != 0) {
+        ESP_LOGW("YierBLE", "adv_rsp_set_fields failed: %d", rc);
+    }
     struct ble_gap_adv_params params = {0};
     params.conn_mode = BLE_GAP_CONN_MODE_UND;
     params.disc_mode = BLE_GAP_DISC_MODE_GEN;
-    int rc = ble_gap_adv_start(own_addr_type, NULL, BLE_HS_FOREVER, &params, on_gap_event, NULL);
-    if (rc) ESP_LOGE("YierBLE", "Advertising failed: %d", rc);
+    params.itvl_min = 48;  // 30 ms
+    params.itvl_max = 160; // 100 ms
+    rc = ble_gap_adv_start(own_addr_type, NULL, BLE_HS_FOREVER, &params, on_gap_event, NULL);
+    if (rc != 0 && rc != BLE_HS_EALREADY) {
+        ESP_LOGE("YierBLE", "Advertising failed: %d", rc);
+    }
+}
+
+static void on_reset(int reason)
+{
+    synced = false;
+    connection = BLE_HS_CONN_HANDLE_NONE;
+    incoming_len = 0;
+    discard_line = false;
+    ESP_LOGW("YierBLE", "NimBLE host reset: reason=%d", reason);
 }
 
 static void on_sync(void)
@@ -129,7 +201,9 @@ static void on_sync(void)
         ESP_LOGE("YierBLE", "Unable to configure BLE address");
         return;
     }
+    synced = true;
     advertise();
+    schedule_adv_watchdog();
 }
 
 static void host_task(void *arg)
@@ -144,10 +218,17 @@ bool pet_ble_start(void)
     if (started) return true;
     if (start_attempted) return false;
     start_attempted = true;
-    if (nvs_flash_init() != ESP_OK) return false;
+    esp_err_t nvs_rc = nvs_flash_init();
+    if (nvs_rc == ESP_ERR_NVS_NO_FREE_PAGES || nvs_rc == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGW("YierBLE", "Recovering NVS flash (%d)", (int)nvs_rc);
+        if (nvs_flash_erase() != ESP_OK) return false;
+        nvs_rc = nvs_flash_init();
+    }
+    if (nvs_rc != ESP_OK) return false;
     line_queue = xQueueCreate(32, sizeof(line_item));
     if (!line_queue) return false;
     if (nimble_port_init() != ESP_OK) return false;
+    ble_npl_callout_init(&adv_watchdog, nimble_port_get_dflt_eventq(), adv_watchdog_cb, NULL);
     // Pair before accepting commands: the Mac may send physical key events.
     ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
     ble_hs_cfg.sm_bonding = 1;
@@ -164,6 +245,7 @@ bool pet_ble_start(void)
     if (esp_read_mac(mac, ESP_MAC_BT) == ESP_OK)
         snprintf(name, sizeof(name), "YierBubu-%02X%02X", mac[4], mac[5]);
     if (ble_svc_gap_device_name_set(name) != 0) return false;
+    ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
     nimble_port_freertos_init(host_task);
     started = true;
