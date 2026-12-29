@@ -154,3 +154,5 @@ python3 -m esptool --chip esp32s3 --port /dev/cu.usbmodem1101 \
 - `LICENSE.YIERBUBU`：角色绘制与动作状态机来自 [RedIce007/YIERBUBU](https://github.com/RedIce007/YIERBUBU)，遵循其 MIT 许可证。
 - `components/waveshare__esp32_s3_touch_amoled_2_16/LICENSE`：微雪 BSP 副本的许可证。
 - 一二布布角色及素材不包含在本仓库中，其权利归各自权利人所有，需自行取得授权。
+
+[私密报告安全问题](.github/SECURITY.md)
